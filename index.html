@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>小岩友攀岩记</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#1a1a2e; display:flex; flex-direction:column; align-items:center;
+    font-family:"Microsoft YaHei","PingFang SC",sans-serif;
+    overflow-y:auto; min-height:100vh; touch-action:none;
+    padding: 6px;
+  }
+  h1 { margin:4px 0 2px; font-size:18px; color:#eee; letter-spacing:2px; }
+  #subtitle { font-size:11px; color:#aaa; margin-bottom:4px; }
+  #gameContainer { position:relative; }
+  canvas {
+    background:#16213e; border-radius:4px;
+    box-shadow:0 0 0 3px #0f3460, 0 0 0 6px #1a1a2e, 0 4px 20px rgba(0,0,0,0.5);
+    display:block; max-width:100%; image-rendering:pixelated;
+  }
+  #hint {
+    position:absolute; top:8px; left:50%; transform:translateX(-50%);
+    background:rgba(0,0,0,0.85); padding:6px 14px; border-radius:4px;
+    font-size:12px; color:#fff; pointer-events:none; opacity:0; transition:opacity .3s;
+    box-shadow:0 2px 8px rgba(0,0,0,0.3); white-space:nowrap; border:1px solid #e94560;
+  }
+  #hint.show { opacity:1; }
+  #progressBar {
+    width:min(320px, 92vw); height:8px; background:#0f3460; border-radius:2px;
+    margin-top:8px; overflow:hidden; border:1px solid #e94560;
+  }
+  #progressFill { width:0%; height:100%; background:#e94560; border-radius:1px; transition:width .3s; }
+</style>
+</head>
+<body>
+<h1>小岩友攀岩记</h1>
+<div id="subtitle">选肢体 → 点岩点攀爬 | 点空白处移重心</div>
+<div id="gameContainer">
+  <canvas id="game" width="360" height="680"></canvas>
+  <div id="hint"></div>
+</div>
+<div id="progressBar"><div id="progressFill"></div></div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const hint = document.getElementById('hint');
+const progressFill = document.getElementById('progressFill');
+
+// ============ 岩点类型（真实抱石岩点） ============
+const HOLD_TYPES = {
+  JUG:    { name:'大把手', color:'#e74c3c', radius:24, desc:'整个手都能握住，最稳！' },
+  CRIMP:  { name:'浅窝',   color:'#3498db', radius:14, desc:'用手指尖捏住边缘' },
+  SLOPER: { name:'圆球',   color:'#9b59b6', radius:26, desc:'大圆球，靠手掌摩擦力压住' },
+  PINCH:  { name:'捏点',   color:'#f39c12', radius:16, desc:'像捏饺子一样捏住它' },
+  POCKET: { name:'指洞',   color:'#1abc9c', radius:18, desc:'把手指伸进洞里拉住' },
+  FOOT:   { name:'脚点',   color:'#95a5a6', radius:16, desc:'用脚尖精准踩住' }
+};
+
+// ============ 游戏状态 ============
+let selectedLimb = 'LH';
+
+const climber = {
+  limbs: { LH: -1, RH: -1, LF: -1, RF: -1 },
+  bodyX: 180, bodyY: 480,
+  comX: 180, comY: 510,
+  targetBodyX: 180, targetBodyY: 480,
+  w: 46, h: 56
+};
+
+const WALL = { x: 50, y: 10, w: 260, h: 580 };
+const TOP_LINE = 50;
+const UI_HEIGHT = 90;
+const COM_MOVE_STEP = 16;
+
+// 底部UI按钮
+const LIMB_BTNS = [
+  { key:'LH', label:'左手', color:'#3498db', x:20,  w:68, h:30 },
+  { key:'RH', label:'右手', color:'#3498db', x:102, w:68, h:30 },
+  { key:'LF', label:'左脚', color:'#e67e22', x:184, w:68, h:30 },
+  { key:'RF', label:'右脚', color:'#e67e22', x:266, w:68, h:30 },
+];
+
+let holds = [];
+
+// ============ 岩点生成 ============
+function generateHolds() {
+  holds = [];
+  const footY = 510;
+  // 底部起点
+  holds.push({ x: 130, y: footY-40, type: 'JUG', id: 0 });
+  holds.push({ x: 230, y: footY-40, type: 'JUG', id: 1 });
+  holds.push({ x: 110, y: footY+15, type: 'FOOT', id: 2 });
+  holds.push({ x: 250, y: footY+15, type: 'FOOT', id: 3 });
+
+  let id = 4;
+  const rows = 14;
+  for (let r = 0; r < rows; r++) {
+    const y = footY - 70 - r * 34;
+    if (y < TOP_LINE + 35) break;
+    const count = Math.random() > 0.35 ? 2 : 1;
+    const usedX = [];
+    for (let c = 0; c < count; c++) {
+      let x, attempts = 0;
+      do {
+        x = 75 + Math.random() * 210;
+        attempts++;
+      } while (attempts < 20 && usedX.some(ux => Math.abs(ux - x) < 48));
+      usedX.push(x);
+      let typePool;
+      if (r < 3) typePool = ['JUG','JUG','PINCH','CRIMP'];
+      else if (r < 7) typePool = ['JUG','CRIMP','PINCH','SLOPER','POCKET'];
+      else typePool = ['CRIMP','SLOPER','PINCH','POCKET','JUG'];
+      const t = typePool[Math.floor(Math.random() * typePool.length)];
+      holds.push({ x, y, type: t, id: id++ });
+    }
+  }
+  holds.push({ x: 180, y: TOP_LINE + 25, type: 'JUG', id: id++, isFinish: true });
+
+  climber.limbs.LH = 0;
+  climber.limbs.RH = 1;
+  climber.limbs.LF = 2;
+  climber.limbs.RF = 3;
+}
+
+function resetGame() {
+  generateHolds();
+  climber.bodyX = 180; climber.bodyY = 480;
+  climber.comX = 180; climber.comY = 510;
+  climber.targetBodyX = 180; climber.targetBodyY = 480;
+  selectedLimb = 'LH';
+  progressFill.style.width = '0%';
+}
+
+// ============ 支撑范围计算 ============
+function getSupportBounds() {
+  const points = [];
+  Object.entries(climber.limbs).forEach(([limb, id]) => {
+    if (id >= 0) {
+      const hold = holds.find(h => h.id === id);
+      if (hold) points.push({ x: hold.x, y: hold.y });
+    }
+  });
+  if (points.length === 0) return null;
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  points.forEach(p => {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  });
+
+  // 重心必须在支撑面内，缩窄边界
+  const padX = Math.max(10, (maxX - minX) * 0.12);
+  const padY = Math.max(10, (maxY - minY) * 0.12);
+  return {
+    minX: minX + padX, maxX: maxX - padX,
+    minY: minY + padY, maxY: maxY + padY * 0.8
+  };
+}
+
+function isInBounds(x, y, bounds) {
+  return x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
+}
+
+// ============ 重心移动 ============
+function moveCOM(dx, dy) {
+  const bounds = getSupportBounds();
+  if (!bounds) return false;
+
+  const nx = climber.comX + dx;
+  const ny = climber.comY + dy;
+
+  if (isInBounds(nx, ny, bounds)) {
+    climber.comX = nx;
+    climber.comY = ny;
+    return true;
+  }
+  // 尝试只在一个方向上移动
+  if (isInBounds(nx, climber.comY, bounds)) {
+    climber.comX = nx;
+    return true;
+  }
+  if (isInBounds(climber.comX, ny, bounds)) {
+    climber.comY = ny;
+    return true;
+  }
+  showHint('重心不能超出支撑范围！');
+  return false;
+}
+
+function autoBalance() {
+  const bounds = getSupportBounds();
+  if (!bounds) return;
+  climber.comX = (bounds.minX + bounds.maxX) / 2;
+  climber.comY = (bounds.minY + bounds.maxY) / 2;
+  showHint('重心自动平衡');
+}
+
+// 放置肢体后，重心自动微调
+function nudgeCOMTowardCenter() {
+  const bounds = getSupportBounds();
+  if (!bounds) return;
+  const cx = (bounds.minX + bounds.maxX) / 2;
+  const cy = (bounds.minY + bounds.maxY) / 2;
+  climber.comX += (cx - climber.comX) * 0.12;
+  climber.comY += (cy - climber.comY) * 0.12;
+}
+
+// ============ 并手换脚检查 ============
+function isHoldAvailable(hold, myLimb) {
+  const myIsHand = myLimb === 'LH' || myLimb === 'RH';
+  const myIsFoot = myLimb === 'LF' || myLimb === 'RF';
+
+  for (const [otherLimb, otherId] of Object.entries(climber.limbs)) {
+    if (otherLimb === myLimb) continue;
+    if (otherId !== hold.id) continue;
+
+    const otherIsHand = otherLimb === 'LH' || otherLimb === 'RH';
+    const otherIsFoot = otherLimb === 'LF' || otherLimb === 'RF';
+
+    // 手和脚不能共用同一个点
+    if (myIsHand && otherIsFoot) return false;
+    if (myIsFoot && otherIsHand) return false;
+
+    // 两只手并手：只允许 JUG 和 SLOPER
+    if (myIsHand && otherIsHand) {
+      if (hold.type !== 'JUG' && hold.type !== 'SLOPER') return false;
+    }
+
+    // 两只脚换脚：只允许 JUG、SLOPER、FOOT
+    if (myIsFoot && otherIsFoot) {
+      if (hold.type !== 'JUG' && hold.type !== 'SLOPER' && hold.type !== 'FOOT') return false;
+    }
+  }
+  return true;
+}
+
+// ============ UI点击检测 ============
+function hitUIBtn(mx, my) {
+  const uiY = canvas.height - UI_HEIGHT;
+  // 第一行：肢体按钮
+  for (const btn of LIMB_BTNS) {
+    if (mx >= btn.x && mx <= btn.x + btn.w && my >= uiY + 8 && my <= uiY + 8 + btn.h) {
+      return btn.key;
+    }
+  }
+  // 第二行
+  if (mx >= 60 && mx <= 160 && my >= uiY + 48 && my <= uiY + 72) return 'MOVE';
+  if (mx >= 200 && mx <= 300 && my >= uiY + 48 && my <= uiY + 72) return 'RESET';
+  return null;
+}
+
+// ============ 事件处理 ============
+canvas.addEventListener('click', e => {
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+  // 1. 检测UI按钮
+  const uiHit = hitUIBtn(mx, my);
+  if (uiHit === 'RESET') { resetGame(); return; }
+  if (uiHit === 'MOVE') { autoBalance(); return; }
+  if (uiHit) { selectedLimb = uiHit; return; }
+
+  // 2. 检测岩点
+  let best = null, bestDist = 9999;
+  holds.forEach(h => {
+    const info = HOLD_TYPES[h.type];
+    const dx = mx - h.x, dy = my - h.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist < info.radius + 12 && dist < bestDist) {
+      best = h; bestDist = dist;
+    }
+  });
+
+  // 3. 如果点到岩点
+  if (best) {
+    const limb = selectedLimb;
+    const isFoot = limb === 'LF' || limb === 'RF';
+    const isHand = limb === 'LH' || limb === 'RH';
+
+    // 脚只能踩特定类型
+    if (isFoot && best.type !== 'FOOT' && best.type !== 'JUG' && best.type !== 'SLOPER') {
+      showHint('这个点太小了，脚踩不稳哦！');
+      return;
+    }
+
+    // 并手/换脚检查
+    if (!isHoldAvailable(best, limb)) {
+      showHint('这个点已经被占用了，换一只手脚吧！');
+      return;
+    }
+
+    // 可达性检查
+    const reachLimit = isHand ? 120 : 90;
+    const dx = best.x - climber.bodyX;
+    const dy = best.y - climber.bodyY;
+    const reach = Math.sqrt(dx*dx + dy*dy);
+    if (reach > reachLimit) {
+      showHint('太远了！点空白处移动重心，再试试');
+      return;
+    }
+
+    // 执行移动
+    climber.limbs[limb] = best.id;
+    nudgeCOMTowardCenter();
+    showHint(`${HOLD_TYPES[best.type].name}：${HOLD_TYPES[best.type].desc}`);
+    checkTechnique();
+
+    if (best.isFinish) {
+      setTimeout(() => showHint('太棒了！你登顶啦！'), 300);
+    }
+    return;
+  }
+
+  // 4. 点击空白处 → 移动重心（必须在岩壁区域内）
+  if (mx >= WALL.x && mx <= WALL.x + WALL.w && my >= WALL.y && my <= WALL.y + WALL.h - UI_HEIGHT) {
+    const dx = mx - climber.comX;
+    const dy = my - climber.comY;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    if (dist > 3) {
+      const step = COM_MOVE_STEP;
+      const moveX = (dx / dist) * step;
+      const moveY = (dy / dist) * step;
+      moveCOM(moveX, moveY);
+    }
+  }
+});
+
+// ============ 技术动作提示 ============
+function checkTechnique() {
+  const hLH = holds.find(h => h.id === climber.limbs.LH);
+  const hRH = holds.find(h => h.id === climber.limbs.RH);
+  const hLF = holds.find(h => h.id === climber.limbs.LF);
+  const hRF = holds.find(h => h.id === climber.limbs.RF);
+  if (!hLH || !hRH || !hLF || !hRF) return;
+
+  // 并手
+  if (climber.limbs.LH === climber.limbs.RH) {
+    showHint('并手！两只手抓同一个大点');
+    return;
+  }
+  // 换脚
+  if (climber.limbs.LF === climber.limbs.RF) {
+    showHint('换脚！两只脚踩同一个点');
+    return;
+  }
+
+  const footDiff = Math.abs(hLF.y - hRF.y);
+  if (footDiff > 50) {
+    const highFoot = hLF.y < hRF.y ? '左脚' : '右脚';
+    showHint(`${highFoot}高脚踩！膝盖往上顶，身体贴岩壁`);
+    return;
+  }
+
+  if (hLH.x < climber.bodyX && hRF.x > climber.bodyX && hLF.x < climber.bodyX) {
+    if (Math.abs(hRF.x - hLH.x) > 40) { showHint('后撤步！髋部转开'); return; }
+  }
+  if (hRH.x > climber.bodyX && hLF.x < climber.bodyX && hRF.x > climber.bodyX) {
+    if (Math.abs(hLF.x - hRH.x) > 40) { showHint('后撤步！髋部转开'); return; }
+  }
+
+  if (hLH && hLH.x > climber.bodyX + 30) { showHint('交叉手！左手抓右边的点'); return; }
+  if (hRH && hRH.x < climber.bodyX - 30) { showHint('交叉手！右手抓左边的点'); return; }
+
+  if (hLH && hLF && Math.abs(hLH.x - hLF.x) < 25 && hRH && hRF && Math.abs(hRH.x - hRF.x) < 25) {
+    showHint('侧身！同侧手脚在一条线');
+    return;
+  }
+}
+
+let hintTimer;
+function showHint(text) {
+  hint.textContent = text;
+  hint.classList.add('show');
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => hint.classList.remove('show'), 3500);
+}
+
+// ============ 绘制函数 ============
+
+function drawWall() {
+  ctx.save();
+  // 岩壁底色
+  ctx.fillStyle = '#2d3436';
+  ctx.fillRect(WALL.x, WALL.y, WALL.w, WALL.h);
+
+  // 纹理网格（像素感）
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.lineWidth = 1;
+  for (let x = WALL.x; x < WALL.x + WALL.w; x += 20) {
+    ctx.beginPath(); ctx.moveTo(x, WALL.y); ctx.lineTo(x, WALL.y + WALL.h); ctx.stroke();
+  }
+  for (let y = WALL.y; y < WALL.y + WALL.h; y += 20) {
+    ctx.beginPath(); ctx.moveTo(WALL.x, y); ctx.lineTo(WALL.x + WALL.w, y); ctx.stroke();
+  }
+
+  // 边框
+  ctx.strokeStyle = '#e94560';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(WALL.x, WALL.y, WALL.w, WALL.h);
+
+  // 登顶线
+  ctx.strokeStyle = '#e94560';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath(); ctx.moveTo(WALL.x, TOP_LINE); ctx.lineTo(WALL.x + WALL.w, TOP_LINE); ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.fillStyle = '#e94560';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('TOP', WALL.x + WALL.w - 6, TOP_LINE - 6);
+  ctx.restore();
+}
+
+// 绘制支撑范围
+function drawSupportZone() {
+  const points = [];
+  Object.entries(climber.limbs).forEach(([limb, id]) => {
+    if (id >= 0) {
+      const hold = holds.find(h => h.id === id);
+      if (hold) points.push({ x: hold.x, y: hold.y });
+    }
+  });
+  if (points.length < 3) return;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(46, 204, 113, 0.25)';
+  ctx.fillStyle = 'rgba(46, 204, 113, 0.06)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+// 真实岩点形状绘制
+function drawHold(h) {
+  const info = HOLD_TYPES[h.type];
+  const r = info.radius;
+  ctx.save();
+  ctx.translate(h.x, h.y);
+
+  const isHeld = Object.values(climber.limbs).includes(h.id);
+  if (isHeld) {
+    ctx.shadowColor = '#f1c40f';
+    ctx.shadowBlur = 10;
+  }
+
+  ctx.fillStyle = info.color;
+  ctx.strokeStyle = isHeld ? '#f1c40f' : 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = isHeld ? 3 : 2;
+
+  if (h.type === 'JUG') {
+    // 大把手：壶形，底部有深凹槽
+    ctx.beginPath();
+    ctx.moveTo(-r*0.5, -r*0.7);
+    ctx.bezierCurveTo(-r*0.15, -r*1.05, r*0.15, -r*1.05, r*0.5, -r*0.7);
+    ctx.bezierCurveTo(r*0.85, -r*0.3, r*0.9, r*0.2, r*0.6, r*0.5);
+    ctx.bezierCurveTo(r*0.35, r*0.85, r*0.1, r*0.95, 0, r*0.95);
+    ctx.bezierCurveTo(-r*0.1, r*0.95, -r*0.35, r*0.85, -r*0.6, r*0.5);
+    ctx.bezierCurveTo(-r*0.9, r*0.2, -r*0.85, -r*0.3, -r*0.5, -r*0.7);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // 内部把手阴影
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, r*0.35, r*0.35, r*0.18, 0, 0, Math.PI*2);
+    ctx.fill();
+
+  } else if (h.type === 'CRIMP') {
+    // 浅窝：薄水平条，像窗台
+    ctx.beginPath();
+    ctx.moveTo(-r*1.1, -r*0.25);
+    ctx.lineTo(r*1.1, -r*0.25);
+    ctx.bezierCurveTo(r*1.2, -r*0.1, r*1.15, r*0.25, r*0.9, r*0.35);
+    ctx.lineTo(-r*0.9, r*0.35);
+    ctx.bezierCurveTo(-r*1.15, r*0.25, -r*1.2, -r*0.1, -r*1.1, -r*0.25);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // 顶部边缘线
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(-r, -r*0.22); ctx.lineTo(r, -r*0.22); ctx.stroke();
+
+  } else if (h.type === 'SLOPER') {
+    // 圆球：光滑半球
+    ctx.beginPath();
+    ctx.arc(0, r*0.15, r, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // 高光
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.beginPath();
+    ctx.ellipse(-r*0.25, -r*0.25, r*0.35, r*0.2, -0.3, 0, Math.PI*2);
+    ctx.fill();
+
+  } else if (h.type === 'PINCH') {
+    // 捏点：竖直腰形，中间收缩
+    ctx.beginPath();
+    ctx.moveTo(-r*0.4, -r*1.1);
+    ctx.bezierCurveTo(r*0.55, -r*0.85, r*0.55, -r*0.35, r*0.3, 0);
+    ctx.bezierCurveTo(r*0.55, r*0.35, r*0.55, r*0.85, -r*0.4, r*1.1);
+    ctx.bezierCurveTo(-r*0.7, r*0.85, -r*0.7, r*0.35, -r*0.5, 0);
+    ctx.bezierCurveTo(-r*0.7, -r*0.35, -r*0.7, -r*0.85, -r*0.4, -r*1.1);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // 中间捏痕
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-r*0.2, -r*0.4); ctx.lineTo(-r*0.2, r*0.4);
+    ctx.moveTo(r*0.2, -r*0.4); ctx.lineTo(r*0.2, r*0.4);
+    ctx.stroke();
+
+  } else if (h.type === 'POCKET') {
+    // 指洞：厚壁圆环
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // 洞
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath();
+    ctx.ellipse(0, r*0.05, r*0.42, r*0.35, 0, 0, Math.PI*2);
+    ctx.fill();
+    // 洞边缘高光
+    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.ellipse(0, r*0.05, r*0.42, r*0.35, 0, 0, Math.PI*2);
+    ctx.stroke();
+
+  } else if (h.type === 'FOOT') {
+    // 脚点：小平台
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r*0.9, r*0.38, 0.15, 0, Math.PI*2);
+    ctx.fill(); ctx.stroke();
+    // 防滑纹理
+    ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(-r*0.4, -r*0.05); ctx.lineTo(r*0.4, -r*0.05); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-r*0.3, r*0.1); ctx.lineTo(r*0.3, r*0.1); ctx.stroke();
+  }
+
+  // 被抓住时显示名称
+  if (isHeld) {
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'transparent';
+    ctx.fillText(info.name, 0, 4);
+  }
+
+  ctx.restore();
+}
+
+// 像素风格角色
+function drawClimber() {
+  const cx = climber.bodyX;
+  const cy = climber.bodyY;
+  const w = climber.w;
+  const h = climber.h;
+  ctx.save();
+
+  // 四肢颜色和偏移
+  const limbColors = { LH:'#74b9ff', RH:'#74b9ff', LF:'#fab1a0', RF:'#fab1a0' };
+  const limbOffset = {
+    LH: { x: -w/2 - 4, y: -h/3 },
+    RH: { x: w/2 + 4,  y: -h/3 },
+    LF: { x: -w/3,     y: h/2 + 4 },
+    RF: { x: w/3,      y: h/2 + 4 }
+  };
+
+  // 画四肢连线
+  Object.entries(climber.limbs).forEach(([limb, holdId]) => {
+    if (holdId < 0) return;
+    const hold = holds.find(hh => hh.id === holdId);
+    if (!hold) return;
+    const off = limbOffset[limb];
+    const sx = cx + off.x;
+    const sy = cy + off.y;
+
+    ctx.strokeStyle = limbColors[limb];
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'square';
+    ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(hold.x, hold.y); ctx.stroke();
+
+    // 手脚末端（方块）
+    ctx.fillStyle = limbColors[limb];
+    ctx.fillRect(hold.x - 4, hold.y - 4, 8, 8);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(hold.x - 4, hold.y - 4, 8, 8);
+  });
+
+  // 身体（方块）
+  ctx.fillStyle = '#ff6b6b';
+  ctx.fillRect(cx - w/2, cy - h/2, w, h);
+  ctx.strokeStyle = '#c0392b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx - w/2, cy - h/2, w, h);
+
+  // 身体装饰（像素感）
+  ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  ctx.fillRect(cx - w/2 + 4, cy - h/2 + 4, w - 8, 10);
+
+  // 头盔（黄色半圆，粗边框像素感）
+  ctx.fillStyle = '#f1c40f';
+  ctx.beginPath(); ctx.arc(cx, cy - h/2 - 1, 13, Math.PI, 0); ctx.fill();
+  ctx.strokeStyle = '#d4ac0d';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // 头盔前沿
+  ctx.fillStyle = '#e67e22';
+  ctx.fillRect(cx - 14, cy - h/2 - 1, 28, 4);
+
+  // 脸
+  ctx.fillStyle = '#ffeaa7';
+  ctx.fillRect(cx - 9, cy - h/2 + 2, 18, 12);
+  ctx.strokeStyle = '#fdcb6e';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(cx - 9, cy - h/2 + 2, 18, 12);
+
+  // 眼睛（像素点）
+  ctx.fillStyle = '#2d3436';
+  ctx.fillRect(cx - 5, cy - h/2 + 5, 3, 3);
+  ctx.fillRect(cx + 2, cy - h/2 + 5, 3, 3);
+
+  // 嘴巴
+  ctx.fillStyle = '#2d3436';
+  ctx.fillRect(cx - 3, cy - h/2 + 11, 6, 2);
+
+  ctx.restore();
+}
+
+// 重心绘制
+function drawCOM() {
+  const bounds = getSupportBounds();
+
+  // 重心点
+  ctx.save();
+  const isOut = bounds ? !isInBounds(climber.comX, climber.comY, bounds) : false;
+  ctx.fillStyle = isOut ? '#e74c3c' : '#e94560';
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  // 画一个菱形表示重心
+  ctx.beginPath();
+  ctx.moveTo(climber.comX, climber.comY - 7);
+  ctx.lineTo(climber.comX + 5, climber.comY);
+  ctx.lineTo(climber.comX, climber.comY + 7);
+  ctx.lineTo(climber.comX - 5, climber.comY);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  // 重心标签
+  ctx.fillStyle = isOut ? '#e74c3c' : '#fff';
+  ctx.font = '9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('重心', climber.comX, climber.comY + 18);
+
+  // 如果超出范围，闪烁警告
+  if (isOut) {
+    ctx.strokeStyle = '#e74c3c';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.arc(climber.comX, climber.comY, 14, 0, Math.PI*2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  ctx.restore();
+}
+
+// 图例
+function drawLegend() {
+  ctx.save();
+  const lx = 6;
+  let ly = 100;
+  ctx.fillStyle = '#aaa';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('岩点', lx, ly - 10);
+
+  const items = [
+    { type:'JUG', label:'大把手' },
+    { type:'CRIMP', label:'浅窝' },
+    { type:'SLOPER', label:'圆球' },
+    { type:'PINCH', label:'捏点' },
+    { type:'POCKET', label:'指洞' },
+  ];
+  items.forEach((item, i) => {
+    const y = ly + i * 24;
+    const info = HOLD_TYPES[item.type];
+    ctx.fillStyle = info.color;
+    ctx.beginPath(); ctx.arc(lx + 8, y, 6, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#ccc';
+    ctx.fillText(item.label, lx + 20, y + 3);
+  });
+  ctx.restore();
+}
+
+// 底部UI（像素风格）
+function drawUI() {
+  const uiY = canvas.height - UI_HEIGHT;
+
+  ctx.save();
+  // UI背景
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(0, uiY, canvas.width, UI_HEIGHT);
+  ctx.strokeStyle = '#e94560';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, uiY); ctx.lineTo(canvas.width, uiY); ctx.stroke();
+
+  // 第一行：肢体选择按钮
+  const row1Y = uiY + 8;
+  LIMB_BTNS.forEach(btn => {
+    const isSel = selectedLimb === btn.key;
+    // 按钮背景
+    ctx.fillStyle = isSel ? btn.color : '#2d3436';
+    ctx.fillRect(btn.x, row1Y, btn.w, btn.h);
+    // 边框
+    ctx.strokeStyle = isSel ? '#f1c40f' : '#636e72';
+    ctx.lineWidth = isSel ? 2 : 1;
+    ctx.strokeRect(btn.x, row1Y, btn.w, btn.h);
+    // 文字
+    ctx.fillStyle = isSel ? '#fff' : '#b2bec3';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(btn.label, btn.x + btn.w/2, row1Y + 20);
+  });
+
+  // 第二行
+  const row2Y = uiY + 48;
+
+  // 移重心按钮
+  ctx.fillStyle = '#2ecc71';
+  ctx.fillRect(60, row2Y, 90, 26);
+  ctx.strokeStyle = '#27ae60';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(60, row2Y, 90, 26);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('移重心', 105, row2Y + 17);
+
+  // 重来按钮
+  ctx.fillStyle = '#e74c3c';
+  ctx.fillRect(210, row2Y, 90, 26);
+  ctx.strokeStyle = '#c0392b';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(210, row2Y, 90, 26);
+  ctx.fillStyle = '#fff';
+  ctx.fillText('重来', 255, row2Y + 17);
+
+  // 底部提示文字
+  ctx.fillStyle = '#636e72';
+  ctx.font = '9px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('点击空白处可上下左右移动重心', 180, uiY + 85);
+
+  ctx.restore();
+}
+
+// ============ 主循环 ============
+function update() {
+  // 身体平滑跟随重心
+  const ease = 0.1;
+  climber.targetBodyX = climber.comX;
+  climber.targetBodyY = climber.comY - 28;
+
+  climber.bodyX += (climber.targetBodyX - climber.bodyX) * ease;
+  climber.bodyY += (climber.targetBodyY - climber.bodyY) * ease;
+
+  // 进度
+  const progress = Math.max(0, Math.min(100, (510 - climber.bodyY) / (510 - TOP_LINE) * 100));
+  progressFill.style.width = progress + '%';
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawWall();
+  drawSupportZone();
+  drawLegend();
+  holds.forEach(drawHold);
+
+  // 选中肢体的可达范围提示（虚线圆）
+  const limbOffset = {
+    LH: { x: -climber.w/2 - 4, y: -climber.h/3 },
+    RH: { x: climber.w/2 + 4,  y: -climber.h/3 },
+    LF: { x: -climber.w/3,     y: climber.h/2 + 4 },
+    RF: { x: climber.w/3,      y: climber.h/2 + 4 }
+  };
+  const off = limbOffset[selectedLimb];
+  const sx = climber.bodyX + off.x;
+  const sy = climber.bodyY + off.y;
+  const reachR = selectedLimb.startsWith('L') ? 120 : 90;
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(233, 69, 96, 0.2)';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.arc(sx, sy, reachR, 0, Math.PI*2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  drawClimber();
+  drawCOM();
+  drawUI();
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ============ 启动 ============
+resetGame();
+loop();
+</script>
+</body>
+</html>
